@@ -107,6 +107,7 @@ test("live MCP analyzers, facets, metadata, writes, refs, docsUrl arrays, and cl
       indexConfigs: {
         marker: { type: "keyword" }, category: { type: "keyword" },
         title: { type: "text", analyzers },
+        code: { type: "text", analyzers: [], substringIndex: true },
         metadata: { type: "object", objectIndexConfigs: { category: { type: "keyword" } } }
       }, description: "MCP live contract smoke",
       tags: { purpose: "mcp-smoke" }, snapshotRetentionInDays: 1
@@ -120,6 +121,7 @@ test("live MCP analyzers, facets, metadata, writes, refs, docsUrl arrays, and cl
     assert.equal(metadata.collection.tags.purpose, "mcp-smoke");
     assert.equal(metadata.collection.snapshotRetentionInDays, 1);
     assert.deepEqual(metadata.collection.indexConfigs.title.analyzers, analyzers);
+    assert.deepEqual(metadata.collection.indexConfigs.code, { type: "text", analyzers: [], substringIndex: true });
     let pageToken;
     let found = false;
     do {
@@ -133,7 +135,7 @@ test("live MCP analyzers, facets, metadata, writes, refs, docsUrl arrays, and cl
     // Each write is below the request limit; combined results exceed the offload threshold.
     for (const id of ids) {
       await scoped("upsert_docs", { docs: [{ id, marker: "offload", payload, category: categories,
-        metadata: { category: "nested" }, title: "Hello 안녕하세요 你好 Bonjour" }] });
+        metadata: { category: "nested" }, code: `Order #A-${id}`, title: "Hello 안녕하세요 你好 Bonjour" }] });
       assert.ok(trace.some((entry) => entry.status === 202));
     }
     await eventually(async () => {
@@ -198,6 +200,21 @@ test("live MCP analyzers, facets, metadata, writes, refs, docsUrl arrays, and cl
     await scoped("list_docs", { fields, filter: { queryString: { query: "marker:offload" } } });
     await scoped("query_collection", { ...query, fields, sort: [{ marker: "ASC" }] });
     console.info("[live] Pagination, queryString filter, uppercase sort: PASS");
+    // Contract a94d851: a filter-only text field with a substring index, matched literally and without case.
+    const substring = { substring: { field: "code", value: "order #a-offload", ignoreCase: true } };
+    const substringHits = await scoped("query_collection", { size: 2, fields, query: { bool: [{ ...substring, occur: "filter" }] } });
+    assert.deepEqual(substringHits.docs.map(({ doc }) => doc.id).sort(), ids);
+    const substringListed = [];
+    let substringToken;
+    do {
+      const page = await scoped("list_docs", { size: 1, fields, filter: substring, ...(substringToken ? { pageToken: substringToken } : {}) });
+      substringListed.push(...page.docs.map(({ doc }) => doc.id));
+      substringToken = page.nextPageToken;
+    } while (substringToken);
+    assert.deepEqual(substringListed.sort(), ids);
+    const caseSensitive = await scoped("query_collection", { size: 2, fields, query: { substring: { ...substring.substring, ignoreCase: false } } });
+    assert.equal(caseSensitive.docs.length, 0);
+    console.info("[live] Substring index metadata, query and paged list filter: PASS");
     // Contract 9a1f563: sorted, consistent listing; a page token is bound to the request conditions.
     const sortedList = { size: 1, fields, sort: [{ marker: "asc" }], consistentRead: true };
     const sortedFirst = await scoped("list_docs", sortedList);
@@ -240,6 +257,13 @@ test("live MCP analyzers, facets, metadata, writes, refs, docsUrl arrays, and cl
       branchName: "candidate", indexConfigs: { ...candidate.indexConfigs, reviewed: { type: "boolean" } }
     });
     assert.equal(widened.branch.indexConfigs.reviewed.type, "boolean");
+    assert.equal(widened.branch.indexConfigs.code.substringIndex, true, "A schema read back unchanged keeps substringIndex");
+    trace = [];
+    const lateSubstring = await client.callTool({ name: "lambdadb_update_branch", arguments: { collectionName,
+      branchName: "candidate", indexConfigs: { ...widened.branch.indexConfigs, late: { type: "text", substringIndex: true } } } });
+    assert.equal(lateSubstring.isError, true, "A schema update cannot add a substring index");
+    assert.ok(trace.some(entry => entry.status === 400));
+    assert.match(lateSubstring.content[0].text, /'substringIndex' can only be enabled when the collection is created/);
     assert.equal((await scoped("get_branch", { branchName: "main" })).branch.indexConfigs.reviewed, undefined);
     assert.equal((await scoped("get_collection")).collection.indexConfigs.reviewed, undefined);
     const fromTag = await scoped("create_branch", { branchName: "from-release", source: { kind: "tag", name: "release" } });

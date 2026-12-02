@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Pin the LambdaDB SDK to 0.16.0, aligned with the public OpenAPI contract
+  `reference/api/openapi.json` (`info.version` 1.3.0) in lambdadb/docs at commit
+  `a94d851ce9842551dc82a875ad662137b0069884` (SHA-256
+  `1b7956ef580757a5d1a69e8d8dcd5cbfb756524814449811062c8fa9b714e469`), synced
+  from lambdadb/lambdadb commit `5a95f52378b18108e81f95829d7d36ec7694af00`.
+- Text fields keep `substringIndex` in collection creation and in collection,
+  branch, tag and alias reads, at the top level and inside objects. Before SDK
+  0.16.0 the key was dropped in both directions, so an index created through
+  MCP had no substring index, and a schema update built from a read of such a
+  field failed with HTTP 400. The `lambdadb_create_collection` description says
+  that the option enables substring filters, can be set only at creation, and
+  makes `"analyzers": []` valid (filter-only); the update descriptions say that
+  a new field cannot enable it.
+- `lambdadb_query_collection`, `lambdadb_list_docs` and `lambdadb_delete_docs`
+  describe the `substring` clause `{ field, value, ignoreCase }`, which they
+  already sent unchanged. `lambdadb_list_docs` states that a page with a
+  substring filter can hold fewer than `size` documents, or none, while
+  `nextPageToken` is present, and its result text says that more documents may
+  follow whenever a token is returned.
+- `lambdadb_list_docs` passes `consistentRead` to the SDK as given: since SDK
+  0.15.1 the SDK itself sends `false` as if it were omitted, so pages keep one
+  HTTP method as before.
+- The live suite creates a filter-only substring field, queries and lists it
+  with a substring filter, keeps the option through a branch schema update
+  built from a read, and checks that a schema update cannot add it.
+
 ## [0.7.0] - 2026-11-26
 
 - Pin the LambdaDB SDK to 0.15.0, aligned with the public OpenAPI contract
