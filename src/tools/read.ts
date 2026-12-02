@@ -124,7 +124,7 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
           "Bayesian without rerank requires 1 <= size <= candidateSize <= 1000 (size defaults to 10 on the server). With rerank, omit this field and use rerank.candidateSize, whose default is unchanged. Unsupported for other queries; server validates these combinations."
         ),
         query: z.record(z.string(), z.any()).optional().describe(
-          "Query object; omit for match-all. Full-text: {queryString: {query: 'refund policy', defaultField: 'text'}} with Lucene syntax (field:value, AND/OR/NOT, \"phrase\", wildcard*, ranges [a TO b], *:* match-all). Vector: {knn: {field: 'embedding', queryText: '...' or queryVector: [...], k: 10, filter?: {queryString: ...}}}; native embedding fields use exactly one of queryText, ordered queryInputs [{type: 'text'|'image', value}] or queryVector (a direct vector skips inference), caller-provided vector fields use queryVector. Boolean: {bool: [{queryString: {...}, occur: 'filter'|'must'|'must_not'|'should', boost?}, ...]} with one query-type key per clause. Top-level bayesian is an array of exactly two subqueries, with no explicit boosts on either subquery or its Boolean descendants. Nested rank fusion and fusion weights are unsupported. Server validates the query contract."
+          "Query object; omit for match-all. Full-text: {queryString: {query: 'refund policy', defaultField: 'text'}} with Lucene syntax (field:value, AND/OR/NOT, \"phrase\", wildcard*, ranges [a TO b], *:* match-all). Vector: {knn: {field: 'embedding', queryText: '...' or queryVector: [...], k: 10, filter?: {queryString: ...}}}; native embedding fields use exactly one of queryText, ordered queryInputs [{type: 'text'|'image', value}] or queryVector (a direct vector skips inference), caller-provided vector fields use queryVector. Boolean: {bool: [{queryString: {...}, occur: 'filter'|'must'|'must_not'|'should', boost?}, ...]} with one query-type key per clause. Substring filter: {substring: {field, value, ignoreCase?}} matches documents whose text field (created with substringIndex: true; dotted path for nested fields) contains value literally, not analyzed and case-sensitive unless ignoreCase; it is accepted in any clause position, including bool, knn.filter and hybrid subqueries, and never scores. Top-level bayesian is an array of exactly two subqueries, with no explicit boosts on either subquery or its Boolean descendants. Nested rank fusion and fusion weights are unsupported. Server validates the query contract."
         ),
         facets: facetsSchema.optional(),
         rerank: rerankSchema,
@@ -193,7 +193,7 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
     "lambdadb_list_docs",
     {
       title: "List Documents",
-      description: "List one page of documents at the selected ref in ascending document ID order, or by sort. A branch listing reads its published snapshot unless consistentRead is set; a tag, or an alias that targets a tag, also includes the tag's captured pending writes. A listing with a large pending payload can fail with HTTP 429; retry later. To continue, call again with pageToken set to nextPageToken and every other argument exactly as before: the token is bound to size, sort, consistentRead, filter, fields, partitionFilter, includeVectors and ref, and any change fails with HTTP 400. Use lambdadb_fetch_docs for known IDs or lambdadb_query_collection for indexed search.",
+      description: "List one page of documents at the selected ref in ascending document ID order, or by sort. A branch listing reads its published snapshot unless consistentRead is set; a tag, or an alias that targets a tag, also includes the tag's captured pending writes. A listing with a large pending payload can fail with HTTP 429; retry later. To continue, call again with pageToken set to nextPageToken and every other argument exactly as before: the token is bound to size, sort, consistentRead, filter, fields, partitionFilter, includeVectors and ref, and any change fails with HTTP 400. With a substring filter a page can hold fewer than size documents, or none, while nextPageToken is present: the list ends only when nextPageToken is absent. Use lambdadb_fetch_docs for known IDs or lambdadb_query_collection for indexed search.",
       annotations: {
         readOnlyHint: true,
         openWorldHint: false
@@ -205,7 +205,7 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
         ref: readRefSchema.optional(),
         consistentRead: consistentReadSchema,
         sort: listSortSchema,
-        filter: z.record(z.string(), z.any()).optional().describe("Filter applied before pagination using the queryString and bool shapes of lambdadb_query_collection, e.g. {queryString: {query: 'category:docs'}}. Vector and ranking queries are not allowed."),
+        filter: z.record(z.string(), z.any()).optional().describe("Filter applied before pagination using the queryString, substring and bool shapes of lambdadb_query_collection, e.g. {queryString: {query: 'category:docs'}} or {substring: {field: 'body', value: 'refund', ignoreCase: true}}. Vector and ranking queries are not allowed."),
         fields: fieldsSchema.optional(),
         includeVectors: includeVectorsSchema,
         partitionFilter: partitionFilterSchema.optional()
@@ -214,14 +214,13 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
     ({
       collectionName, size, pageToken, ref, consistentRead, sort, filter, fields, includeVectors, partitionFilter
     }) => withLambdaDB(config, async client => {
-      // The SDK validates read options at request time. It sends POST whenever consistentRead is
-      // defined, and the server binds a page token to the HTTP method, so false (the default)
-      // stays off the wire: pages that send false and pages that omit it then match.
+      // The SDK validates read options at request time and sends consistentRead: false as if it
+      // were omitted, so pages that send false and pages that omit it use the same HTTP method.
       const input = {
         size,
         pageToken,
         ref,
-        consistentRead: consistentRead || undefined,
+        consistentRead,
         sort,
         filter,
         fields,
@@ -229,7 +228,10 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
         partitionFilter
       } as ListDocsInput;
       const result = await client.collection(collectionName).docs.list(input);
-      return jsonResult("Documents listed successfully.", result);
+      // A substring filter can end a page early, so a short or empty page is not the end of the list.
+      return jsonResult(result.nextPageToken === undefined
+        ? "Documents listed successfully."
+        : "Documents listed successfully. More documents may follow, even after a short or empty page: call again with pageToken set to nextPageToken.", result);
     })
   );
 

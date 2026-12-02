@@ -39,8 +39,8 @@ npm `latest` resolves to the current stable release; `dev` advances separately.
 Use an exact published version for reproducibility or the stable channel for
 initial setup. See [release status and policy](RELEASING.md).
 
-MCP 0.7.0 pins LambdaDB SDK `0.15.0`: branch rollback to a tag, sorted
-and consistent document listing, tags created before their first snapshot,
+The current source pins LambdaDB SDK `0.16.0`: substring indexes and substring
+filters, branch rollback to a tag, sorted and consistent document listing, tags created before their first snapshot,
 branch-scoped index schemas,
 single branch/tag/alias reads, paginated ref listings, branches created from
 tags, optional index field
@@ -311,12 +311,12 @@ retry controls and Qdrant compatibility are not separate MCP tools.
 
 ## API contract and tool inputs
 
-The LambdaDB SDK is pinned to `@functional-systems/lambdadb@0.15.0`, checked against
-the published package and [v0.15.0 changelog](https://github.com/lambdadb/lambdadb-typescript-client/blob/v0.15.0/CHANGELOG.md).
+The LambdaDB SDK is pinned to `@functional-systems/lambdadb@0.16.0`, checked against
+the published package and [v0.16.0 changelog](https://github.com/lambdadb/lambdadb-typescript-client/blob/v0.16.0/CHANGELOG.md).
 It implements the public OpenAPI contract `reference/api/openapi.json` (`info.version`
-1.3.0) in lambdadb/docs at commit `9a1f563b9b53bc29e5278105f8fc8c25a17e0cb8` (SHA-256
-`269590b8addc8e25785c222938b84e737a9f9dee0a5e8b45c0dde4779bde1b6d`), synced from
-lambdadb/lambdadb commit `16c6e46854b13cebd20c501e541bb030b33ca805`.
+1.3.0) in lambdadb/docs at commit `a94d851ce9842551dc82a875ad662137b0069884` (SHA-256
+`1b7956ef580757a5d1a69e8d8dcd5cbfb756524814449811062c8fa9b714e469`), synced from
+lambdadb/lambdadb commit `5a95f52378b18108e81f95829d7d36ec7694af00`.
 This dependency update applies to builds containing this change. Publishing the SDK
 alone does not update previously published or installed MCP packages.
 
@@ -332,6 +332,13 @@ alone does not update previously published or installed MCP packages.
   the field unchanged with a string to set it, `""` to clear it, or `null`/omitted to keep
   it. Collection reads return `description` only when set. The server-managed `id` field
   rejects a description.
+- A text field, at the top level or inside an object, accepts `substringIndex: true`,
+  which enables substring filters on it (see [Substring filters](#substring-filters));
+  other field types reject the key, even as `false`. It can be set only when the collection is created: a schema update that adds a field
+  with it fails with HTTP 400. Collection, branch, tag and alias reads return it, so
+  a schema read back and sent unchanged in an update keeps it. Nested
+  `objectIndexConfigs` children follow the rules of their own type; the server rejects
+  `analyzers` on object and vector fields and `objectIndexConfigs` on vector fields.
 - A branch owns its index schema. A new branch inherits its source's schema (a tag's
   pinned one), and `lambdadb_update_branch` changes one branch only; updating `main`
   also changes the collection's `indexConfigs`, which mirror `main`. `indexConfigs` on
@@ -370,8 +377,11 @@ alone does not update previously published or installed MCP packages.
   selects the extended POST endpoint when needed. A page token is bound to the page
   size, `sort`, `consistentRead`, `filter`, `fields`, `partitionFilter`,
   `includeVectors`, `ref` and the HTTP method: repeat the first page's arguments
-  exactly with `pageToken`, or the server returns HTTP 400. MCP sends
+  exactly with `pageToken`, or the server returns HTTP 400. The SDK sends
   `consistentRead: false` as if it were omitted, so the two select the same method.
+  With a substring filter, a page can hold fewer than `size` documents, or none,
+  while `nextPageToken` is present; the list ends only when `nextPageToken` is
+  absent, and the result text says so whenever a token is returned.
 - Upsert/Delete accept an optional `branch`; omitting it writes to `main`.
   Delete requires exactly one of a nonempty `ids` array or `filter`.
 - Unknown top-level inputs and unknown ref fields are rejected, so unsupported
@@ -660,7 +670,8 @@ Supported lowercase names: `standard`, `english`, `korean`, `japanese`, `chinese
 `romanian`, `serbian`, `sorani`, `swedish`, `thai`, `simple`, `whitespace`, `stop`,
 `keyword`, `pattern`, `fingerprint`, `nepali`, `tamil`, `telugu` (49 total).
 Omitting `analyzers` uses the server default
-`["standard"]`; an empty list is passed through and does not select that default.
+`["standard"]`; an empty list does not select that default, and a new text field
+with `"analyzers": []` is rejected with HTTP 400 unless it sets `substringIndex: true`.
 Analyzers run independently without automatic language detection. Lists are sent
 unchanged; avoid duplicate names, which the server rejects. Index configuration
 validation remains in the SDK. Write tools remain disabled by default.
@@ -676,6 +687,49 @@ The SDK's [Qdrant adapter](https://github.com/lambdadb/lambdadb-typescript-clien
 now rejects extra schema options with `UnsupportedQdrantFeatureError`. Its mapping
 remains type-only; text omits analyzers for the standard default. Migration callers
 must reject or explicitly resolve unsupported options rather than discard them.
+
+### Substring filters
+
+A `substring` clause matches documents whose text field contains a string exactly,
+including spaces, punctuation and parts of words. The field needs
+`substringIndex: true`, which can be set only in `lambdadb_create_collection`;
+`"analyzers": []` with it makes the field filter-only:
+
+```json
+{
+  "collectionName": "support-tickets",
+  "indexConfigs": {
+    "body": { "type": "text", "analyzers": [], "substringIndex": true },
+    "status": { "type": "keyword" }
+  }
+}
+```
+
+The clause `{ "substring": { "field", "value", "ignoreCase" } }` is accepted
+wherever a query clause is: in `lambdadb_query_collection` queries (any `bool`
+position, `knn.filter`, hybrid subqueries, with facets), and in the `filter` of
+`lambdadb_list_docs` and `lambdadb_delete_docs`. It never contributes to the score.
+Arguments for `lambdadb_query_collection`:
+
+```json
+{
+  "collectionName": "support-tickets",
+  "query": {
+    "bool": [
+      { "substring": { "field": "body", "value": "Order #A-1024" }, "occur": "filter" },
+      { "queryString": { "query": "status:open" }, "occur": "filter" }
+    ]
+  },
+  "size": 10
+}
+```
+
+Queries and filters stay free-form: MCP and the SDK send the clause unchanged, and
+the server validates it and enforces its candidate budgets with HTTP 400 errors. A
+list request that reaches the verification budget ends its page early instead, so
+keep calling `lambdadb_list_docs` with `pageToken` until `nextPageToken` is absent.
+See the [substring filter guide](https://docs.lambdadb.ai/guides/search/substring)
+for matching rules, budgets and error messages.
 
 ## Tests
 
@@ -695,7 +749,11 @@ branches created from tags, branch schema updates with their HTTP 400/404/409 er
 the deprecated collection `indexConfigs` path, tags without a published snapshot, and
 branch rollback with a published or null head, its errors and the absence of retries.
 List tests cover sort and consistent read schemas and bodies across pages and the
-server's rejection of a page token with changed conditions. Facet tests validate the published
+server's rejection of a page token with changed conditions. Substring tests cover
+`substringIndex` at the top level and nested through creation, collection and ref
+reads and schema updates built from a read, the server's rejection of a new field
+that enables it, substring clauses in query, `knn.filter`, list and delete bodies,
+and the list result text for an empty page with `nextPageToken`. Facet tests validate the published
 MCP JSON Schema and actual tool-to-SDK HTTP path, including match-all, facet-only,
 document+facet, omitted/null/default bucket options, boundaries, invalid requests,
 and all 49 analyzers. Rerank tests cover JSON Schema, request preservation,
@@ -737,7 +795,8 @@ through the MCP tools and checks full payload integrity and download credential
 isolation. It allows up to five minutes for committed visibility, deletes its
 temporary collection in cleanup, and verifies that the collection is absent.
 The live suite uses MCP for ref creation/discovery, alias retargeting, branch
-rollback to a tag, sorted and consistent listing, document patches, bulk
+rollback to a tag, sorted and consistent listing, a filter-only substring field
+queried and listed with a substring filter, document patches, bulk
 ingestion, ref deletion and the final collection deletion. Cleanup
 falls back to the SDK if the MCP deletion did not run and verifies absence through
 the SDK. This test is separate from `npm run check`.

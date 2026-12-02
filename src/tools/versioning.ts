@@ -158,7 +158,7 @@ export function registerVersioningWriteTools(server: McpServer, config: ToolCont
       inputSchema: z.strictObject({
         collectionName: nameSchema,
         branchName: existingName("branch"),
-        indexConfigs: updateIndexConfigsSchema.describe("The branch's complete existing indexConfigs from lambdadb_get_branch (the server-managed id field may be kept or omitted) plus any fields to add, in the same shape as lambdadb_create_collection indexConfigs. Existing fields are sent unchanged except for a new description.")
+        indexConfigs: updateIndexConfigsSchema.describe("The branch's complete existing indexConfigs from lambdadb_get_branch (the server-managed id field may be kept or omitted) plus any fields to add, in the same shape as lambdadb_create_collection indexConfigs. Existing fields are sent unchanged except for a new description. A new field cannot set substringIndex: true.")
       })
     },
     ({ collectionName, branchName, indexConfigs }) => withLambdaDB(config, async client => {

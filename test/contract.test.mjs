@@ -1153,6 +1153,74 @@ test("index field descriptions pass create, update, schemas and collection reads
   assert.equal(h.requests.length, count);
 });
 
+// Public contract a94d851: substringIndex on text fields, set only at creation, and the substring clause.
+test("substring indexes survive creation, ref reads and schema updates built from a read", async t => {
+  const substringSchema = {
+    subject: { type: "text", analyzers: ["english"], substringIndex: true },
+    body: { type: "text", analyzers: [], substringIndex: true },
+    status: { type: "keyword" },
+    metadata: { type: "object", objectIndexConfigs: { note: { type: "text", substringIndex: true } } }
+  };
+  const h = await harness(t, { write: true, respond: req => {
+    const [plural, name] = req.url.pathname.split("/").slice(-2);
+    if (req.method === "PATCH") {
+      return req.body.indexConfigs.added?.substringIndex
+        ? { status: 400, body: { message: "'substringIndex' can only be enabled when the collection is created" } }
+        : { body: { branch: { ...branchFixture, indexConfigs: req.body.indexConfigs } } };
+    }
+    if (req.method === "POST" || name === "items") return { status: req.method === "POST" ? 201 : 200, body: { collection: { ...collection, indexConfigs: substringSchema } } };
+    const [kind, , fixture] = refKinds.find(([, candidate]) => candidate === plural);
+    return { body: { [kind]: { ...fixture, indexConfigs: substringSchema } } };
+  } });
+  const created = data(await h.call("create_collection", { collectionName: "items", indexConfigs: substringSchema }));
+  assert.deepEqual(h.requests.at(-1).body.indexConfigs, substringSchema);
+  assert.deepEqual(created.collection.indexConfigs, substringSchema);
+  assert.deepEqual(data(await h.call("get_collection", { collectionName: "items" })).collection.indexConfigs, substringSchema);
+  for (const [kind, , fixture] of refKinds) {
+    const read = data(await h.call(`get_${kind}`, { collectionName: "items", [`${kind}Name`]: fixture.name ?? fixture.aliasName }));
+    assert.deepEqual(read[kind].indexConfigs, substringSchema, kind);
+  }
+  // Sending a read schema back unchanged keeps substringIndex; a new field enabling it is the server's HTTP 400.
+  const widened = { ...substringSchema, reviewed: { type: "boolean" } };
+  data(await h.call("update_branch", { collectionName: "items", branchName: "candidate", indexConfigs: widened }));
+  assert.deepEqual(h.requests.at(-1).body, { indexConfigs: widened });
+  const added = await h.call("update_branch", { collectionName: "items", branchName: "candidate",
+    indexConfigs: { ...substringSchema, added: { type: "text", substringIndex: true } } });
+  assert.equal(added.isError, true);
+  assert.match(added.content[0].text, /'substringIndex' can only be enabled when the collection is created/);
+});
+
+test("substring clauses reach query, list and delete unchanged; a page token keeps a short page from ending the list", async t => {
+  const substring = { substring: { field: "body", value: "Order #A-1024", ignoreCase: true } };
+  const h = await harness(t, { write: true, respond: req => {
+    if (req.url.pathname.endsWith("/docs/list")) {
+      return { body: { docs: [], total: 0, isDocsInline: true, ...(req.body.pageToken ? {} : { nextPageToken: "next" }) } };
+    }
+    if (req.url.pathname.endsWith("/query")) return { body: { docs, total: 1, took: 1, isDocsInline: true } };
+    return { status: 202, body: { message: "Accepted" } };
+  } });
+  const tools = (await h.client.listTools()).tools;
+  for (const name of ["lambdadb_query_collection", "lambdadb_create_collection"]) {
+    assert.match(JSON.stringify(tools.find(tool => tool.name === name)), /substringIndex: true/, name);
+  }
+  const queries = [
+    { bool: [{ ...substring, occur: "filter" }, { queryString: { query: "status:open" }, occur: "filter" }] },
+    { knn: { field: "embedding", queryVector: [1, 0], k: 10, filter: substring } }
+  ];
+  for (const query of queries) {
+    data(await h.call("query_collection", { collectionName: "items", query }));
+    assert.deepEqual(h.requests.at(-1).body.query, query);
+  }
+  const first = await h.call("list_docs", { collectionName: "items", size: 100, filter: substring });
+  assert.deepEqual(h.requests.at(-1).body.filter, substring);
+  assert.deepEqual(data(first), { docs: [], total: 0, isDocsInline: true, nextPageToken: "next" });
+  assert.match(first.content[0].text, /^Documents listed successfully\. More documents may follow, even after a short or empty page/);
+  const last = await h.call("list_docs", { collectionName: "items", size: 100, filter: substring, pageToken: "next" });
+  assert.equal(last.content[0].text.split("\n\n")[0], "Documents listed successfully.");
+  data(await h.call("delete_docs", { collectionName: "items", filter: substring, branch: "dev" }));
+  assert.deepEqual(h.requests.at(-1).body, { filter: substring, branch: "dev" });
+});
+
 test("collection settings and document patches retain explicit payloads; collection deletion is distinct", async t => {
   const h = await harness(t, { write: true, respond: req => req.method === "PATCH"
     ? { body: { collection } } : { status: req.method === "POST" ? 202 : 200, body: { message: "Accepted" } } });
