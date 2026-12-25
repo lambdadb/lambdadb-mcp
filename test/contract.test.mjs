@@ -683,6 +683,51 @@ test("Bayesian and adjacent free-form queries preserve budgets, options and rera
   assert.equal(h.requests.length, accepted);
 });
 
+test("subquery scores are requested as given and returned unchanged inline, through docsUrl and with rerank", async (t) => {
+  const scoredDocs = [
+    { collection: "items", doc: { id: "both" }, score: 0.99144, subqueryScores: [2.392891234567, 0.69587] },
+    { collection: "items", doc: { id: "vector" }, score: 0.89231, subqueryScores: [null, 0.61234] },
+    { collection: "items", doc: { id: "zero" }, score: 0.5, subqueryScores: [0, null] }
+  ];
+  const wire = { docs: scoredDocs, total: 3, took: 1, maxScore: 0.99144, isDocsInline: true };
+  const h = await harness(t, { respond: () => ({ body: wire }) });
+  const tool = (await h.client.listTools()).tools.find(tool => tool.name === "lambdadb_query_collection");
+  const validate = new AjvJsonSchemaValidator().getValidator(tool.inputSchema);
+  assert.match(tool.inputSchema.properties.includeSubqueryScores.description, /subqueryScores.*null/);
+  for (const method of ["rrf", "bayesian", "mm", "l2"]) {
+    for (const options of [{ includeSubqueryScores: true }, { includeSubqueryScores: false }, { includeSubqueryScores: null }, {}]) {
+      const input = { query: { [method]: [lexical, vector] }, ...(method === "bayesian" ? { candidateSize: 30 } : {}), ...options };
+      assert.equal(validate({ collectionName: "items", ...input }).valid, true);
+      assert.deepEqual(data(await h.call("query_collection", { collectionName: "items", ...input })), wire);
+      assert.deepEqual(h.requests.at(-1).body, { consistentRead: false, includeVectors: false, ...input });
+    }
+  }
+  const accepted = h.requests.length;
+  for (const includeSubqueryScores of ["true", 1, [true]]) {
+    const input = { collectionName: "items", query: bayesian, candidateSize: 30, includeSubqueryScores };
+    assert.equal(validate(input).valid, false);
+    assert.equal((await h.call("query_collection", input)).isError, true);
+  }
+  assert.equal(h.requests.length, accepted);
+
+  const reranked = { ...wire, docs: scoredDocs.map(hit => ({ ...hit, retrievalScore: 0.25 })),
+    rerank: { provider: "typesafe", model: "jev-1.13.0", status: "applied", candidateCount: 3, scoredCount: 3, took: 1, criteriaVersion: "default-relevance-v1" } };
+  const fallback = { ...wire, rerank: { provider: "typesafe", model: "jev-1.13.0", status: "fallback", reason: "timeout", candidateCount: 3, scoredCount: 0, took: 1 } };
+  for (const [response, options] of [[wire, { candidateSize: 30 }], [reranked, { rerank }], [fallback, { rerank }]]) for (const download of [false, true]) {
+    const scored = await harness(t, { respond: req => req.url.pathname === "/download" ? { body: response.docs }
+      : { body: download ? { ...response, docs: [], isDocsInline: false, docsUrl: `${req.url.origin}/download` } : response } });
+    const result = data(await scored.call("query_collection", { collectionName: "items", query: bayesian, includeSubqueryScores: true, ...options }));
+    assert.deepEqual(result.docs, response.docs);
+    assert.equal(scored.requests.length, download ? 2 : 1);
+  }
+
+  const rejected = await harness(t, { respond: () => ({ status: 400, body: { message: "Requires a hybrid query" } }) });
+  const failure = await rejected.call("query_collection", { collectionName: "items", query: lexical, includeSubqueryScores: true });
+  assert.equal(failure.isError, true);
+  assert.match(failure.content[0].text, /Requires a hybrid query/);
+  assert.equal(rejected.requests[0].body.includeSubqueryScores, true, "The server owns the query type rule");
+});
+
 test("Bayesian semantic rejection stays server-owned and service failures remain MCP errors", async (t) => {
   const h = await harness(t, { respond: () => ({ status: 400, body: { message: "Invalid Bayesian contract" } }) });
   const invalid = [

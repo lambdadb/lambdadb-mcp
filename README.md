@@ -39,8 +39,9 @@ npm `latest` resolves to the current stable release; `dev` advances separately.
 Use an exact published version for reproducibility or the stable channel for
 initial setup. See [release status and policy](RELEASING.md).
 
-MCP 0.8.0 pins LambdaDB SDK `0.16.0`: substring indexes and substring
-filters, branch rollback to a tag, sorted and consistent document listing, tags created before their first snapshot,
+The current source pins LambdaDB SDK `0.17.0`: hybrid subquery scores, substring
+indexes and substring filters, branch rollback to a tag, sorted and consistent
+document listing, tags created before their first snapshot,
 branch-scoped index schemas,
 single branch/tag/alias reads, paginated ref listings, branches created from
 tags, optional index field
@@ -311,12 +312,12 @@ retry controls and Qdrant compatibility are not separate MCP tools.
 
 ## API contract and tool inputs
 
-The LambdaDB SDK is pinned to `@functional-systems/lambdadb@0.16.0`, checked against
-the published package and [v0.16.0 changelog](https://github.com/lambdadb/lambdadb-typescript-client/blob/v0.16.0/CHANGELOG.md).
+The LambdaDB SDK is pinned to `@functional-systems/lambdadb@0.17.0`, checked against
+the published package and [v0.17.0 changelog](https://github.com/lambdadb/lambdadb-typescript-client/blob/v0.17.0/CHANGELOG.md).
 It implements the public OpenAPI contract `reference/api/openapi.json` (`info.version`
-1.3.0) in lambdadb/docs at commit `a94d851ce9842551dc82a875ad662137b0069884` (SHA-256
-`1b7956ef580757a5d1a69e8d8dcd5cbfb756524814449811062c8fa9b714e469`), synced from
-lambdadb/lambdadb commit `5a95f52378b18108e81f95829d7d36ec7694af00`.
+1.3.0) in lambdadb/docs at commit `0feec1bab1c86c4a895f08bc92748a3053d91937` (SHA-256
+`c3eac831b42bd6c82025145322c6cd3d8a3bf203ef5cbd2b5ca5445358fd9790`), synced from
+lambdadb/lambdadb commit `328491388618b8635c2abe5f2dadba67ecf45cbe`.
 This dependency update applies to builds containing this change. Publishing the SDK
 alone does not update previously published or installed MCP packages.
 
@@ -495,6 +496,37 @@ The [Bayesian contract](https://github.com/lambdadb/lambdadb-typescript-client/b
 and native embedding additions below are pinned to backend
 `9072a1bc8925954369a887f558f1eaf387b7ea0e`. A source pin does not establish deployment
 in another environment. Existing fusion methods and tool names remain unchanged.
+
+### Hybrid subquery scores
+
+With a top-level `rrf`, `bayesian`, `mm` or `l2` query, `includeSubqueryScores: true`
+returns the score that each subquery gave a document before fusion:
+
+```json
+{
+  "collectionName": "articles",
+  "query": {
+    "rrf": [
+      { "queryString": { "query": "body:restore" } },
+      { "knn": { "field": "embedding", "queryVector": [1, 0], "k": 30 } }
+    ]
+  },
+  "size": 10,
+  "includeSubqueryScores": true
+}
+```
+
+Each `docs[]` item then has `subqueryScores` next to `score`, with one entry per
+subquery in request order, for example `[2.39289, 0.69587]` or `[null, 0.61234]`.
+`null` means that the document is outside the candidates retrieved for that subquery,
+not that it does not match; `0` is a computed score. Subqueries score on different
+scales. The entries are kept with reranking, including skipped and fallback results,
+and in documents downloaded from `docsUrl`. Omitted, `null` and `false` return no
+subquery scores. MCP sends the option as given. The server returns HTTP 400 when it
+is `true` for any other query, or when a subquery gives a candidate a score that is
+not a finite number, which extreme boosts or stored sparse vector values can cause.
+See the
+[hybrid search guide](https://docs.lambdadb.ai/guides/search/hybrid#return-subquery-scores).
 
 ### Native embedding configuration
 
@@ -764,6 +796,9 @@ Field description tests cover the create/update JSON Schema, omitted, nested, em
 and null descriptions on the wire, over-long rejection and collection reads; consistent
 reads are forwarded through branch and alias refs and rejected for tag refs. Bayesian tests cover untouched free-form requests, candidate
 budgets, server errors, native/legacy configurations and contradictory inputs.
+Subquery score tests cover the JSON Schema, the option as given on the wire for every
+fusion method, and unchanged `null`, zero and numeric entries inline, through `docsUrl`
+and with reranking.
 Connect tests use a loopback provider and an in-memory credential store to cover
 prompt approval links, the empty key claim, token revocation, restart, pending
 reuse, cancellation, denial, region requests, store failure and recovery.
@@ -834,8 +869,9 @@ LAMBDADB_RUN_LIVE_TESTS=1 LAMBDADB_RUN_LIVE_RERANK_TESTS=1 LAMBDADB_LIVE_CONFIRM
 This suite creates one owned collection with native, legacy, Cohere `sources` and
 caller-provided vector fields. It checks real embedding generation, text queries and
 Cohere `queryInputs`, Bayesian
-budgets and server rejections, existing fusion methods, applied reranking with
-retrieval scores and actual docsUrl hydration, then deletes and verifies absence.
+budgets and server rejections, existing fusion methods, subquery scores for every fusion
+method, applied reranking with retrieval and subquery scores and actual docsUrl
+hydration, then deletes and verifies absence.
 These live suites are outside default checks and credential-free CI. Verify the
 target's deployment provenance before running; the source pin alone is insufficient.
 

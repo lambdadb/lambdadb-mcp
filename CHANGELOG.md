@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Pin the LambdaDB SDK to 0.17.0, aligned with the public OpenAPI contract
+  `reference/api/openapi.json` (`info.version` 1.3.0) in lambdadb/docs at commit
+  `0feec1bab1c86c4a895f08bc92748a3053d91937` (SHA-256
+  `c3eac831b42bd6c82025145322c6cd3d8a3bf203ef5cbd2b5ca5445358fd9790`), synced
+  from lambdadb/lambdadb commit `328491388618b8635c2abe5f2dadba67ecf45cbe`.
+- `lambdadb_query_collection` accepts `includeSubqueryScores` (boolean or
+  `null`), which was rejected as an unknown input before, and sends it as
+  given. With `true` on a top-level `rrf`, `bayesian`, `mm` or `l2` query, each
+  returned document carries `subqueryScores`: the score of every subquery
+  before fusion, in request order, where `null` means that the document is
+  outside that subquery's candidates and `0` is a computed score. The scores
+  are kept with reranking and in documents downloaded through `docsUrl`. The
+  server rejects `true` for other queries with HTTP 400.
+- The Bayesian live suite requests subquery scores with all four fusion
+  methods, with a document outside one subquery's candidates, and with
+  reranking inline and through `docsUrl`.
+
 ## [0.8.0] - 2026-12-02
 
 - Pin the LambdaDB SDK to 0.16.0, aligned with the public OpenAPI contract
