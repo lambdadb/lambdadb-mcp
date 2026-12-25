@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-25
+
 - Pin the LambdaDB SDK to 0.17.0, aligned with the public OpenAPI contract
   `reference/api/openapi.json` (`info.version` 1.3.0) in lambdadb/docs at commit
   `0feec1bab1c86c4a895f08bc92748a3053d91937` (SHA-256
