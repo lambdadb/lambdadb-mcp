@@ -110,7 +110,7 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
     {
       title: "Query Collection",
       description:
-        "Search documents with full-text, vector, boolean, or hybrid queries and return ranked results. Call lambdadb_get_collection first to learn field names and index types. Omit query for a small match-all sample; use lambdadb_fetch_docs for known IDs and lambdadb_list_docs to scan without ranking. Results wrap document fields under docs[].doc and are not all matches. Optional Bayesian hybrid search, native reranking and keyword facets require a supporting server; facets require newly built keyword indexes. size: 0 requires facets and forbids reranking. Reranking requires a scoring query and forbids sort; it does not enable vector/hybrid facets. Applied envelope score is an evaluation score, retrievalScore preserves search score, and rerank metadata reports status.",
+        "Search documents with full-text, vector, boolean, or hybrid queries and return ranked results. Call lambdadb_get_collection first to learn field names and index types. Omit query for a small match-all sample; use lambdadb_fetch_docs for known IDs and lambdadb_list_docs to scan without ranking. Results wrap document fields under docs[].doc and are not all matches. Optional Bayesian hybrid search, native reranking and keyword facets require a supporting server; facets require newly built keyword indexes. size: 0 requires facets and forbids reranking. Reranking requires a scoring query and forbids sort; it does not enable vector/hybrid facets. Applied envelope score is an evaluation score, retrievalScore preserves search score, and rerank metadata reports status. With includeSubqueryScores, each docs[] item also has subqueryScores next to score.",
       annotations: {
         readOnlyHint: true,
         openWorldHint: false
@@ -122,6 +122,9 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
         // Preserve SDK/server validation and error classification for free-form queries.
         candidateSize: z.number().int().optional().describe(
           "Bayesian without rerank requires 1 <= size <= candidateSize <= 1000 (size defaults to 10 on the server). With rerank, omit this field and use rerank.candidateSize, whose default is unchanged. Unsupported for other queries; server validates these combinations."
+        ),
+        includeSubqueryScores: z.boolean().nullable().optional().describe(
+          "Set true only with a top-level rrf, bayesian, mm or l2 query (HTTP 400 otherwise) to add subqueryScores to each docs[] item: every subquery's score before fusion, in request order. A null entry means the document is outside that subquery's candidates, not that it does not match; 0 is a computed score."
         ),
         query: z.record(z.string(), z.any()).optional().describe(
           "Query object; omit for match-all. Full-text: {queryString: {query: 'refund policy', defaultField: 'text'}} with Lucene syntax (field:value, AND/OR/NOT, \"phrase\", wildcard*, ranges [a TO b], *:* match-all). Vector: {knn: {field: 'embedding', queryText: '...' or queryVector: [...], k: 10, filter?: {queryString: ...}}}; native embedding fields use exactly one of queryText, ordered queryInputs [{type: 'text'|'image', value}] or queryVector (a direct vector skips inference), caller-provided vector fields use queryVector. Boolean: {bool: [{queryString: {...}, occur: 'filter'|'must'|'must_not'|'should', boost?}, ...]} with one query-type key per clause. Substring filter: {substring: {field, value, ignoreCase?}} matches documents whose text field (created with substringIndex: true; dotted path for nested fields) contains value literally, not analyzed and case-sensitive unless ignoreCase; it is accepted in any clause position, including bool, knn.filter and hybrid subqueries, and never scores. Top-level bayesian is an array of exactly two subqueries, with no explicit boosts on either subquery or its Boolean descendants. Nested rank fusion and fusion weights are unsupported. Server validates the query contract."
@@ -160,6 +163,7 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
       collectionName,
       size,
       candidateSize,
+      includeSubqueryScores,
       query,
       facets,
       rerank,
@@ -177,6 +181,7 @@ export function registerReadTools(server: McpServer, config: ToolContext): void 
         rerank,
         size,
         candidateSize,
+        includeSubqueryScores,
         ref,
         consistentRead,
         includeVectors,

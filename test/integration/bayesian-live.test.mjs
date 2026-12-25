@@ -116,13 +116,32 @@ test("live MCP Bayesian, native/legacy/Cohere embeddings, rerank downloads and c
     const input = { query, size: 2, candidateSize: 30, fields };
     const baseline = await call("query_collection", input);
     assert.equal(baseline.docs.length, 2);
-    for (const options of [{ consistentRead: true }, { rerank: null }, { query: { bayesian: [{ bool: [lexical] }, vector] } }]) {
+    for (const options of [{ consistentRead: true }, { rerank: null }, { includeSubqueryScores: null }, { query: { bayesian: [{ bool: [lexical] }, vector] } }]) {
       assert.deepEqual((await call("query_collection", { ...input, ...options })).docs, baseline.docs);
     }
     assert.deepEqual((await call("query_collection", { ...input, size: 1 })).docs, baseline.docs.slice(0, 1));
-    for (const method of ["rrf", "mm", "l2"]) {
-      assert.equal((await call("query_collection", { query: { [method]: [lexical, vector] }, size: 2, fields })).docs.length, 2);
+    const scored = await call("query_collection", { ...input, includeSubqueryScores: true });
+    assert.deepEqual(scored.docs.map(({ subqueryScores, ...hit }) => hit), baseline.docs);
+    const subqueryScores = new Map(scored.docs.map(hit => [hit.doc.id, hit.subqueryScores]));
+    // The documents' raw vectors are at 0 and 45 degrees from the query vector: (1 + cosine) / 2.
+    for (const [id, similarity] of [["doc-0", 1], ["doc-1", (1 + Math.SQRT1_2) / 2]]) {
+      const [text, knn, ...rest] = subqueryScores.get(id);
+      assert.ok(text > 0 && Math.abs(knn - similarity) < 1e-3);
+      assert.equal(rest.length, 0);
     }
+    for (const method of ["rrf", "mm", "l2"]) {
+      const result = await call("query_collection", { query: { [method]: [lexical, vector] }, size: 2, fields, includeSubqueryScores: true });
+      assert.equal(result.docs.length, 2);
+      for (const hit of result.docs) assert.deepEqual(hit.subqueryScores, subqueryScores.get(hit.doc.id));
+    }
+    // Only doc-0 contains "version", so the text subquery has no score for doc-1.
+    const partial = await call("query_collection", { query: { rrf: [{ queryString: { query: "body:version" } }, vector] },
+      size: 2, fields, includeSubqueryScores: true });
+    assert.deepEqual(partial.docs, wire.docs);
+    const partialScores = new Map(partial.docs.map(hit => [hit.doc.id, hit.subqueryScores]));
+    assert.ok(partialScores.get("doc-0")[0] > 0);
+    assert.deepEqual(partialScores.get("doc-1"), [null, subqueryScores.get("doc-1")[1]]);
+    console.info("[live:bayesian] Subquery scores with all four fusion methods and a null entry: PASS");
     stage = "server contract rejections";
     const invalid = [
       { query: { bayesian: [lexical] } }, { query: { bayesian: [lexical, vector, lexical] } },
@@ -132,6 +151,7 @@ test("live MCP Bayesian, native/legacy/Cohere embeddings, rerank downloads and c
       { query: { bool: [query] } },
       { candidateSize: undefined }, { candidateSize: 0 }, { candidateSize: 1 }, { candidateSize: 1001 },
       { rerank }, { query: lexical }, { query: vector },
+      { query: lexical, candidateSize: undefined, includeSubqueryScores: true },
       ...["rrf", "mm", "l2"].map(method => ({ query: { [method]: [lexical, vector] } }))
     ];
     for (const patch of invalid) {
@@ -142,7 +162,7 @@ test("live MCP Bayesian, native/legacy/Cohere embeddings, rerank downloads and c
     stage = "Bayesian rerank inline and docsUrl";
     const retrieval = new Map(baseline.docs.map(hit => [hit.doc.id, hit.score]));
     for (const offload of [false, true]) {
-      const result = await rerankQuery(call, { query, size: 2,
+      const result = await rerankQuery(call, { query, size: 2, includeSubqueryScores: true,
         ...(offload ? {} : { fields }), rerank: offload ? { ...rerank, candidateSize: 30 } : rerank },
         `Bayesian ${offload ? "docsUrl" : "inline"}`);
       assert.equal(result.rerank?.status, "applied");
@@ -153,13 +173,14 @@ test("live MCP Bayesian, native/legacy/Cohere embeddings, rerank downloads and c
       assert.deepEqual(result.docs, downloaded ?? wire.docs);
       for (const hit of result.docs) {
         assert.equal(hit.retrievalScore, retrieval.get(hit.doc.id));
+        assert.deepEqual(hit.subqueryScores, subqueryScores.get(hit.doc.id));
         assert.ok(Number.isFinite(hit.score) && hit.score >= 0 && hit.score <= 1);
         if (offload) assert.equal(hit.doc.payload, payload);
       }
       assert.equal(downloads, offload ? 1 : 0);
       assert.equal(result.isDocsInline, true);
     }
-    console.info("[live:bayesian] Applied rerank, unchanged default budget, retrievalScore, metadata and one credential-free docsUrl download: PASS");
+    console.info("[live:bayesian] Applied rerank, unchanged default budget, retrievalScore, subqueryScores, metadata and one credential-free docsUrl download: PASS");
   } catch (error) {
     // Assertions can contain payloads; report only the stage, type and HTTP status.
     throw new Error(`${stage}: ${error?.name ?? "Error"}; HTTP ${error?.statusCode ?? lastStatus ?? "unavailable"}`);
